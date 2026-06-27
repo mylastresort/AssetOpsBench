@@ -1,0 +1,40 @@
+# AssetOpsBench config
+# Place at ~/.config/assetops/config.yaml
+# or pass --config /path/to/config.yaml
+
+# Default agent runner (plan-execute | claude-agent | openai-agent | deep-agent | stirrup-agent | opencode-agent | direct-llm-agent)
+default_agent: plan-execute
+
+# Default model ID sent to the agent via --model-id
+default_model: litellm_proxy/qwen2.5:7b
+
+# LiteLLM proxy (can also be set via LITELLM_BASE_URL / LITELLM_API_KEY env)
+litellm_base_url: http://localhost:4000
+litellm_api_key: sk-local
+
+# Ollama (can also be set via OLLAMA_HOST)
+ollama_base_url: http://localhost:11434
+
+# CouchDB
+couchdb_url: http://localhost:5984
+
+# Extra flags passed to every agent invocation
+agent_flags:
+  - --show-trajectory
+
+# Optional extra env vars forwarded to uv run
+env:
+  COUCHDB_USERNAME: admin
+  COUCHDB_PASSWORD: password
+  IOT_DBNAME: iot
+  WO_DBNAME: workorder
+  VIBRATION_DBNAME: vibration
+  # WATSONX_APIKEY: ""
+  # WATSONX_PROJECT_ID: ""
+
+# Models pinned in the TUI sidebar (merged with installed models from Ollama)
+models:
+  - qwen2.5:7b
+  - qwen3:8b
+  - granite3.3:8b
+  - llama3.1:8b

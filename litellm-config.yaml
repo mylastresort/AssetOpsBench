@@ -1,0 +1,33 @@
+model_list:
+  - model_name: os.environ/OLLAMA_MODEL
+    litellm_params:
+      model: os.environ/LITELLM_OLLAMA_MODEL
+      api_base: os.environ/OLLAMA_API_BASE
+
+  - model_name: qwen2.5:7b
+    litellm_params:
+      model: ollama_chat/qwen2.5:7b
+      api_base: os.environ/OLLAMA_API_BASE
+
+  - model_name: llama3.1:8b
+    litellm_params:
+      model: ollama_chat/llama3.1:8b
+      api_base: os.environ/OLLAMA_API_BASE
+
+  - model_name: gemma4:e4b
+    litellm_params:
+      model: ollama_chat/gemma4:e4b
+      api_base: os.environ/OLLAMA_API_BASE
+
+  - model_name: granite3.1-dense:8b
+    litellm_params:
+      model: ollama_chat/granite3.1-dense:8b
+      api_base: os.environ/OLLAMA_API_BASE
+
+  - model_name: qwen2.5:14b
+    litellm_params:
+      model: ollama_chat/qwen2.5:14b
+      api_base: os.environ/OLLAMA_API_BASE
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
