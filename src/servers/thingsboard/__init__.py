@@ -1,0 +1,1 @@
+"""ThingsBoard MCP proxy server."""

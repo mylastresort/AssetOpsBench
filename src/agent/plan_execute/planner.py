@@ -42,6 +42,10 @@ Rules:
 - Server and tool names must exactly match those listed above.
 - Dependencies use #S<N> notation (e.g., #S1, #S2). Use "None" if none.
 - Keep tasks specific and actionable.
+- Prefer simple list/get tools over complex find/count query tools when the
+  question only asks to list or inspect entities.
+- If a selected tool description says to call a guide tool first, add that
+  guide tool as an earlier dependency step.
 
 Question: {question}
 

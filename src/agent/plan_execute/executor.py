@@ -29,7 +29,7 @@ Generate the JSON arguments for the tool call below.
 
 Question: {question}
 Tool: {tool}
-Tool parameters: {tool_schema}
+Tool schema and guidance: {tool_schema}
 Task: {task}
 
 Prior step results:
@@ -37,9 +37,12 @@ Prior step results:
 
 YOUR RESPONSE MUST BE A SINGLE RAW JSON OBJECT AND NOTHING ELSE.
 Do not write any explanation, reasoning, or prose — output only the JSON object.
-Use EXACTLY the parameter names listed in "Tool parameters" above.
+Use EXACTLY the parameter names listed in "Tool schema and guidance" above.
 Use the task description and prior step results to determine the correct argument values.
 If a value comes from a list, use the first relevant element.
+Omit optional parameters when no value is needed; do not output null or None.
+For parameters whose names end in "Json", output a valid JSON document encoded
+as a string, using any guide output in the prior step results when available.
 
 JSON:"""
 
@@ -65,19 +68,28 @@ class Executor:
                 tools = await _list_tools(path)
                 lines = []
                 for t in tools:
-                    params = ", ".join(
-                        f"{p['name']}: {p['type']}{'?' if not p['required'] else ''}"
-                        for p in t.get("parameters", [])
-                    )
+                    params = _format_tool_parameters(t.get("parameters", []))
                     lines.append(f"  - {t['name']}({params}): {t['description']}")
                 descriptions[name] = "\n".join(lines)
             except Exception as exc:  # noqa: BLE001
                 descriptions[name] = f"  (unavailable: {exc})"
         return descriptions
 
+    def _find_server(self, paths: dict, name: str):
+        return paths.get(name) or next(
+            (
+                v
+                for k, v in paths.items()
+                if k.lower() in name.lower() or name.lower() in k.lower()
+            ),
+            None,
+        )
+
     async def execute_plan(self, plan: Plan, question: str) -> list[StepResult]:
         """Execute all plan steps in dependency order."""
         ordered = plan.resolved_order()
+        for step in ordered:
+            step.tool = _select_effective_tool(step, question)
         total = len(ordered)
 
         # Pre-fetch tool schemas for all servers referenced in the plan so that
@@ -85,16 +97,13 @@ class Executor:
         server_names = {step.server for step in ordered}
         tool_schemas: dict[str, dict[str, str]] = {}  # server -> {tool_name -> sig}
         for name in server_names:
-            path = self._server_paths.get(name)
+            path = self._find_server(self._server_paths, name)
             if path is None:
                 continue
             try:
                 tools = await _list_tools(path)
                 tool_schemas[name] = {
-                    t["name"]: ", ".join(
-                        f"{p['name']}: {p['type']}{'?' if not p['required'] else ''}"
-                        for p in t.get("parameters", [])
-                    )
+                    t["name"]: _format_tool_schema(t)
                     for t in tools
                 }
             except Exception:  # noqa: BLE001
@@ -138,7 +147,8 @@ class Executor:
         3. Call the LLM to generate tool arguments from the task and prior results.
         4. Call the tool and return its result.
         """
-        server_path = self._server_paths.get(step.server)
+        step.tool = _select_effective_tool(step, question)
+        server_path = self._find_server(self._server_paths, step.server)
         if server_path is None:
             return StepResult(
                 step_number=step.step_number,
@@ -219,7 +229,7 @@ async def _resolve_args_with_llm(
             raw[:120],
         )
         return {}
-    return resolved
+    return _normalize_tool_args(resolved)
 
 
 def _parse_json(raw: str) -> dict | None:
@@ -249,6 +259,94 @@ def _parse_json(raw: str) -> dict | None:
             pass
     _log.debug("_parse_json: could not extract a JSON object from: %r…", raw[:120])
     return None
+
+
+def _normalize_tool_args(args: dict) -> dict:
+    """Clean LLM-generated tool args before MCP schema validation.
+
+    MCP servers generally model optional values as omitted fields, not explicit
+    JSON null.  Also, several ThingsBoard tools accept JSON documents as string
+    parameters named ``*Json``; if the model returns a structured object, encode
+    it into the string form the tool expects.
+    """
+    normalized: dict[str, Any] = {}
+    for key, value in args.items():
+        if value is None:
+            continue
+        cleaned = _normalize_arg_value(value)
+        if key.endswith("Json") and isinstance(cleaned, (dict, list)):
+            cleaned = json.dumps(cleaned)
+        normalized[key] = cleaned
+    return normalized
+
+
+def _normalize_arg_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _normalize_arg_value(item)
+            for key, item in value.items()
+            if item is not None
+        }
+    if isinstance(value, list):
+        return [_normalize_arg_value(item) for item in value if item is not None]
+    return value
+
+
+def _select_effective_tool(step: PlanStep, question: str) -> str:
+    """Apply small deterministic repairs for brittle tool plans.
+
+    Some smaller models choose ThingsBoard ID lookup tools for broad inventory
+    questions and then invent placeholder IDs.  The proxy exposes explicit list
+    tools for those broad questions, so route to them before argument
+    resolution.
+    """
+    if "thingsboard" not in step.server.lower():
+        return step.tool
+
+    text = f"{question} {step.task}".lower()
+    asks_broad_list = any(
+        term in text for term in ("available", "list", "what", "which", "show", "all")
+    )
+    if not asks_broad_list:
+        return step.tool
+
+    if "sensor" in text:
+        return "thingsboard_list_sensors"
+    if "device" in text:
+        return "thingsboard_list_devices"
+    return step.tool
+
+
+def _format_tool_schema(tool: dict) -> str:
+    """Return a prompt-friendly signature plus tool description."""
+    name = tool.get("name", "")
+    params = _format_tool_parameters(tool.get("parameters", []))
+    description = (tool.get("description") or "").strip()
+    if description:
+        return f"{name}({params}) - {description}"
+    return f"{name}({params})"
+
+
+def _format_tool_parameters(parameters: list[dict]) -> str:
+    formatted = []
+    for param in parameters:
+        required = bool(param.get("required"))
+        suffix = "" if required else "?"
+        details = []
+        description = str(param.get("description") or "").strip()
+        if description:
+            details.append(description)
+        enum = param.get("enum")
+        if enum:
+            details.append("allowed: " + ", ".join(str(item) for item in enum))
+        if "default" in param:
+            details.append(f"default: {param['default']!r}")
+        detail_text = f" - {'; '.join(details)}" if details else ""
+        formatted.append(
+            f"{param.get('name', '')}: {param.get('type', 'any')}{suffix}"
+            f"{detail_text}"
+        )
+    return ", ".join(formatted)
 
 
 # ── MCP protocol helpers ──────────────────────────────────────────────────────
@@ -299,8 +397,11 @@ async def _list_tools(server_path: Path | str) -> list[dict]:
                 parameters = [
                     {
                         "name": k,
-                        "type": v.get("type", "any"),
+                        "type": _schema_type(v),
                         "required": k in required,
+                        "description": v.get("description", ""),
+                        **({"enum": v["enum"]} if "enum" in v else {}),
+                        **({"default": v["default"]} if "default" in v else {}),
                     }
                     for k, v in props.items()
                 ]
@@ -312,6 +413,23 @@ async def _list_tools(server_path: Path | str) -> list[dict]:
                     }
                 )
             return tools
+
+
+def _schema_type(schema: dict) -> str:
+    type_value = schema.get("type")
+    if isinstance(type_value, list):
+        return "|".join(str(item) for item in type_value)
+    if isinstance(type_value, str):
+        return type_value
+    for union_key in ("anyOf", "oneOf"):
+        variants = schema.get(union_key)
+        if isinstance(variants, list):
+            return "|".join(_schema_type(item) for item in variants)
+    if "properties" in schema:
+        return "object"
+    if "items" in schema:
+        return "array"
+    return "any"
 
 
 async def _call_tool(server_path: Path | str, tool_name: str, args: dict) -> str:

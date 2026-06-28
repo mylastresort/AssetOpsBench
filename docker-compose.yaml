@@ -5,7 +5,7 @@ services:
     container_name: assetops-ollama
     restart: unless-stopped
     ports:
-      - "11434:11434"
+      - "21434:11434"
     volumes:
       - ./.ollama:/root/.ollama
     environment:
@@ -50,8 +50,6 @@ services:
         condition: service_healthy
       ollama-pull:
         condition: service_completed_successfully
-      ollama-pull-qwen:                            # add
-        condition: service_completed_successfully
     volumes:
       - ./litellm-config.yaml:/app/litellm-config.yaml:ro
     environment:
@@ -72,17 +70,6 @@ services:
       start_period: 20s
     ports:
       - "4000:4000"
-
-  ollama-pull-qwen:
-    image: ollama/ollama:0.30.11
-    depends_on:
-      ollama:
-        condition: service_healthy
-    environment:
-      OLLAMA_HOST: http://ollama:11434
-    entrypoint: ["/bin/sh", "-c"]
-    command: ["ollama pull qwen2.5:7b && echo 'qwen2.5:7b ready'"]
-    restart: "no"
 
   # ── CouchDB ───────────────────────────────────────────────────────────────
   couchdb:

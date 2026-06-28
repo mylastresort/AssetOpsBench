@@ -9,13 +9,16 @@ import pytest
 
 from agent.plan_execute.executor import (
     Executor,
+    _format_tool_schema,
+    _normalize_tool_args,
     _parse_json,
     _parse_tool_call,
     _resolve_args,
     _resolve_args_with_llm,
+    _select_effective_tool,
 )
 from agent.plan_execute.models import Plan, PlanStep, StepResult
-from agent.plan_execute.runner import PlanExecuteRunner
+from agent.plan_execute.runner import PlanExecuteRunner, _direct_answer_from_trajectory
 from llm import LLMBackend, LLMResult
 
 # ── shared plan strings ───────────────────────────────────────────────────────
@@ -179,6 +182,38 @@ async def test_orchestrator_accumulates_token_usage_across_llm_calls():
     assert runner._meter.output_tokens == 100
 
 
+def test_direct_answer_from_thingsboard_inventory_trajectory():
+    payload = {
+        "total_devices": 3,
+        "device_types": ["arm-robot", "scanner"],
+        "devices_by_type": {
+            "arm-robot": ["D5 P7", "D5 P2"],
+            "scanner": ["J529"],
+        },
+    }
+    trajectory = [
+        StepResult(
+            step_number=1,
+            task="List sensors",
+            server="thingsboard",
+            tool="thingsboard_list_sensors",
+            response=json.dumps(payload),
+        )
+    ]
+
+    answer = _direct_answer_from_trajectory(
+        "use thingsboard and tell me what sensors are available",
+        trajectory,
+    )
+
+    assert answer == (
+        "ThingsBoard has 3 available sensor/device records across 2 device types.\n"
+        "Device types: arm-robot, scanner\n"
+        "arm-robot: D5 P7, D5 P2\n"
+        "scanner: J529"
+    )
+
+
 @pytest.mark.anyio
 async def test_orchestrator_no_tool_returns_expected_output(sequential_llm):
     """A step with tool=none returns expected_output without any MCP or LLM call."""
@@ -266,6 +301,43 @@ async def test_executor_step_result_carries_resolved_args(sequential_llm):
         result = await executor.execute_step(step, {}, "List assets at MAIN")
 
     assert result.tool_args == {"site_name": "MAIN"}
+
+
+@pytest.mark.anyio
+async def test_executor_normalizes_llm_args_before_tool_call(sequential_llm):
+    """Optional nulls are omitted and *Json objects are encoded as strings."""
+    from pathlib import Path
+
+    llm = sequential_llm(
+        [
+            json.dumps(
+                {
+                    "deviceSearchQueryFilterJson": {"type": "deviceType"},
+                    "keyFiltersJson": None,
+                    "pageSize": "10",
+                    "page": "0",
+                }
+            )
+        ]
+    )
+    executor = Executor(llm, server_paths={"thingsboard": Path("/fake/server.py")})
+    step = _make_step(
+        1,
+        server="ThingsBoard Server",
+        tool="findEntityDataByDeviceTypeFilter",
+    )
+    with patch(
+        "agent.plan_execute.executor._call_tool", new=AsyncMock(return_value="{}")
+    ) as call_mock:
+        result = await executor.execute_step(step, {}, "List devices")
+
+    sent_args = call_mock.call_args.args[2]
+    assert sent_args == {
+        "deviceSearchQueryFilterJson": '{"type": "deviceType"}',
+        "pageSize": "10",
+        "page": "0",
+    }
+    assert result.tool_args == sent_args
 
 
 @pytest.mark.anyio
@@ -551,6 +623,68 @@ async def test_resolve_args_with_llm_empty_context_shows_none():
 def test_resolve_args_no_placeholders():
     args = {"site_name": "MAIN", "limit": 10}
     assert _resolve_args(args, {}) == args
+
+
+def test_normalize_tool_args_drops_nulls_and_encodes_json_params():
+    result = _normalize_tool_args(
+        {
+            "entityTypeFilterJson": {"type": "entityType", "entityType": "DEVICE"},
+            "keyFiltersJson": None,
+            "nested": {"keep": "yes", "drop": None},
+            "items": [1, None, {"a": None, "b": 2}],
+        }
+    )
+
+    assert result["entityTypeFilterJson"] == (
+        '{"type": "entityType", "entityType": "DEVICE"}'
+    )
+    assert "keyFiltersJson" not in result
+    assert result["nested"] == {"keep": "yes"}
+    assert result["items"] == [1, {"b": 2}]
+
+
+def test_format_tool_schema_includes_tool_and_parameter_guidance():
+    schema = _format_tool_schema(
+        {
+            "name": "findEntityDataByDeviceTypeFilter",
+            "description": "Call getEdqGuide() first.",
+            "parameters": [
+                {
+                    "name": "deviceTypeFilterJson",
+                    "type": "string",
+                    "required": True,
+                    "description": "JSON filter payload.",
+                },
+                {"name": "keyFiltersJson", "type": "string", "required": False},
+            ],
+        }
+    )
+
+    assert "findEntityDataByDeviceTypeFilter" in schema
+    assert "deviceTypeFilterJson: string - JSON filter payload." in schema
+    assert "keyFiltersJson: string?" in schema
+    assert "Call getEdqGuide() first." in schema
+
+
+def test_select_effective_tool_routes_broad_thingsboard_sensor_query():
+    step = _make_step(
+        1,
+        server="ThingsBoard Server",
+        tool="getDeviceById",
+    )
+
+    result = _select_effective_tool(
+        step,
+        "use thingsboard and tell me what sensors are available",
+    )
+
+    assert result == "thingsboard_list_sensors"
+
+
+def test_select_effective_tool_leaves_specific_non_thingsboard_tool():
+    step = _make_step(1, server="iot", tool="sensors")
+
+    assert _select_effective_tool(step, "what sensors are available") == "sensors"
 
 
 def test_resolve_args_replaces_placeholder():

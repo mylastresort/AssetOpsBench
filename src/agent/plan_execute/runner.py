@@ -12,6 +12,7 @@ an MCP-native implementation:
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from pathlib import Path
@@ -151,10 +152,16 @@ class PlanExecuteRunner(AgentRunner):
                 for r in trajectory
             )
             summarization_started = time.perf_counter()
-            answer = self._meter.generate(
-                _SUMMARIZE_PROMPT.format(question=question, results=results_text)
-            )
-            summarization_ms = (time.perf_counter() - summarization_started) * 1000
+            answer = _direct_answer_from_trajectory(question, trajectory)
+            if answer is None:
+                answer = self._meter.generate(
+                    _SUMMARIZE_PROMPT.format(question=question, results=results_text)
+                )
+                summarization_ms = (
+                    time.perf_counter() - summarization_started
+                ) * 1000
+            else:
+                summarization_ms = 0.0
             duration_ms = (time.perf_counter() - run_started) * 1000
 
             result = OrchestratorResult(
@@ -183,3 +190,50 @@ class PlanExecuteRunner(AgentRunner):
                 trajectory=trajectory,
             )
             return result
+
+
+def _direct_answer_from_trajectory(question: str, trajectory) -> str | None:
+    """Render deterministic answers for compact structured inventory tools."""
+    lowered = question.lower()
+    if "thingsboard" not in lowered or not (
+        "sensor" in lowered or "device" in lowered
+    ):
+        return None
+
+    for result in trajectory:
+        if result.tool not in {"thingsboard_list_sensors", "thingsboard_list_devices"}:
+            continue
+        try:
+            payload = json.loads(result.response)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+
+        total = payload.get("total_devices")
+        device_types = payload.get("device_types") or []
+        devices_by_type = payload.get("devices_by_type") or {}
+        if not isinstance(devices_by_type, dict):
+            devices_by_type = {}
+
+        lines = [
+            (
+                f"ThingsBoard has {total} available sensor/device records"
+                if total is not None
+                else "ThingsBoard sensor/device records were found"
+            )
+            + (
+                f" across {len(device_types)} device types."
+                if device_types
+                else "."
+            )
+        ]
+        if device_types:
+            lines.append("Device types: " + ", ".join(str(t) for t in device_types))
+        for device_type in device_types:
+            names = devices_by_type.get(device_type) or []
+            if names:
+                lines.append(f"{device_type}: " + ", ".join(str(n) for n in names))
+        return "\n".join(lines)
+
+    return None

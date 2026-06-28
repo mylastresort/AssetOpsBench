@@ -189,3 +189,24 @@ class TestPlanner:
 
         Planner(llm).generate_plan("Q", {"iot": "  - sites(): List sites"})
         assert "#Args" not in captured[0]
+
+    def test_generate_plan_prompt_prefers_simple_tools_and_guides(self, mock_llm):
+        captured = []
+        llm = mock_llm(_TWO_STEP)
+        original = llm.generate
+        llm.generate = lambda p, **kw: (captured.append(p), original(p))[1]
+
+        Planner(llm).generate_plan(
+            "List devices",
+            {
+                "thingsboard": (
+                    "  - getTenantDevices(pageSize: string, page: string): "
+                    "Use this to get a paginated list of devices.\n"
+                    "  - findEntityDataByDeviceTypeFilter(deviceTypeFilterJson: "
+                    "string): Call getEdqGuide() first."
+                )
+            },
+        )
+
+        assert "Prefer simple list/get tools" in captured[0]
+        assert "guide tool as an earlier dependency step" in captured[0]
