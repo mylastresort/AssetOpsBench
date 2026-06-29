@@ -207,3 +207,8 @@ traces/
 
 .ollama/
 .couchdb/
+
+# AssetOps React client
+assetops-client/node_modules/
+assetops-client/dist/
+assetops-client/dist-server/

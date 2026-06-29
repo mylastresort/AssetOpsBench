@@ -93,3 +93,34 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+
+  # ── React client ───────────────────────────────────────────────────────────
+  assetops-client:
+    build:
+      context: ./assetops-client
+    container_name: assetops-client
+    restart: unless-stopped
+    depends_on:
+      ollama:
+        condition: service_healthy
+      litellm-proxy:
+        condition: service_healthy
+      couchdb:
+        condition: service_healthy
+    environment:
+      ASSETOPS_PROJECT_ROOT: ${ASSETOPS_PROJECT_ROOT:-${PWD}}
+      OLLAMA_HOST: http://ollama:11434
+      LITELLM_BASE_URL: http://litellm-proxy:4000
+      LITELLM_API_KEY: ${LITELLM_MASTER_KEY:-sk-local}
+      COUCHDB_URL: http://couchdb:5984
+      UV_CACHE_DIR: /root/.cache/uv
+      UV_LINK_MODE: copy
+    ports:
+      - "4174:4174"
+    volumes:
+      - "${ASSETOPS_PROJECT_ROOT:-${PWD}}:${ASSETOPS_PROJECT_ROOT:-${PWD}}"
+      - /var/run/docker.sock:/var/run/docker.sock
+      - assetops-client-uv-cache:/root/.cache/uv
+
+volumes:
+  assetops-client-uv-cache:
